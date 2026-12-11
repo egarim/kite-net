@@ -236,6 +236,30 @@ class Program:
     let_types: dict[str, str] = field(default_factory=dict)
 
 
+def text_holes(lit: str) -> list[tuple[bool, str]]:
+    """'"a{x}b{{c"' -> [(False, 'a'), (True, 'x'), (False, 'b{{c')]"""
+    src, out, buf, j = lit[1:-1], [], "", 0
+    while j < len(src):
+        if src.startswith(("{{", "}}"), j):
+            buf += src[j:j + 2]
+            j += 2
+        elif src[j] == "{":
+            end = src.find("}", j)
+            inner = src[j + 1:end] if end > 0 else ""
+            if end < 0 or '"' in inner or "\\" in inner or "{" in inner:
+                raise NarrateError("a string with {…} I cannot read")
+            if buf:
+                out.append((False, buf))
+            out.append((True, inner))
+            buf, j = "", end + 1
+        else:
+            buf += src[j]
+            j += 1
+    if buf:
+        out.append((False, buf))
+    return out
+
+
 def resolve_names(e, prog: Program):
     """Calls to record types are constructions; Type.Member on an enum is a choice."""
     enums = {n for n, _ in prog.enums}
@@ -244,6 +268,11 @@ def resolve_names(e, prog: Program):
     def go(x):
         if not isinstance(x, tuple) or not x:
             return x
+        if x[0] == "str" and re.search(r"(?<!\{)\{(?!\{)", x[1].replace("{{", "")):
+            parts = []
+            for hole, text in text_holes(x[1]):
+                parts.append(go(KiteExpr(text).run()) if hole else ("text", text))
+            return ("fstr", parts)
         if x[0] == "call" and x[1] in records:
             return ("new", x[1], [go(a) for a in x[2]])
         if x[0] == "field" and x[1][0] == "var" and x[1][1] in enums:
@@ -522,13 +551,17 @@ def canonical(prog: Program):
             return ("lam", v, norm(x[2], depth + 1, {**env, x[1]: v}))
         if x[0] == "var" and x[1] in env:
             return ("var", env[x[1]])
+        if x[0] in ("set", "store", "push") and x[1] in env:
+            x = (x[0], env[x[1]]) + x[2:]
         return tuple(norm(a, depth, env) if isinstance(a, tuple) else
                      [norm(b, depth, env) for b in a] if isinstance(a, list) else a for a in x)
 
     return {
         "enums": prog.enums,
         "records": prog.records,
-        "fns": [(f.name, f.params, f.returns, norm(f.body)) for f in prog.fns],
+        # inputs are matched by position (Kite calls have no named arguments), so renaming one changes nothing
+        "fns": [(f.name, [t for _, t in f.params], f.returns,
+                 norm(f.body, 0, {p: f"π{j}" for j, (p, _) in enumerate(f.params)})) for f in prog.fns],
         "tests": [(sorted((n, norm(e)) for n, e in lets), [norm(c) for c in checks]) for lets, checks in prog.tests],
     }
 
@@ -538,6 +571,8 @@ def canonical(prog: Program):
 IF, COMP, OR, AND, NOT, CMP, FIN, ADD, MUL, POST, PRIM = range(11)
 # "the sum of E for each x in L": fine before "is", "and" or the end, but its L would swallow "plus" or "rounded"
 AGG = 5.5
+# "the first of X" ends in an open slot: "the first of X trimmed" would trim X, so a text phrase after it needs brackets
+OPEN = 8.5
 SMALL_WORDS = {"a", "an", "the", "some", "of", "and", "or", "not", "is", "it", "its", "each", "every", "no",
                "nothing", "true", "false", "where", "whose", "if", "otherwise", "for", "in", "with", "when"}
 PREPS = {"for", "in", "on", "to", "at", "from", "with", "by", "among", "under", "over", "after", "before", "of",
@@ -695,7 +730,35 @@ class Teller:
             return ws[:len(ws) - n + 1], ws[len(ws) - n + 1:]
         return ws, ["and"] * (n - 1)
 
+    @staticmethod
+    def renamed(f: Fn) -> Fn:
+        """gcd(a, b): "a" is a word tale needs, so the input is told as x (then y, n, …)."""
+        bad = [p for p, _ in f.params if p in SMALL_WORDS]
+        if not bad:
+            return f
+        used = {p for p, _ in f.params} | set(re.findall(r"'(\w+)'", repr(f.body)))
+        spare = [w for w in ("x", "y", "z", "n", "m", "k", "p", "q") if w not in used]
+        if len(spare) < len(bad):
+            raise NarrateError(f'an input named "{bad[0]}", a word tale needs for itself')
+        new = dict(zip(bad, spare))
+
+        def go(x):
+            if isinstance(x, tuple):
+                if len(x) == 2 and x[0] == "var" and x[1] in new:
+                    return ("var", new[x[1]])
+                if x and x[0] == "lam" and x[1] in new:
+                    raise NarrateError("a lambda variable with an input's name")
+                if x and x[0] in ("set", "store", "push") and x[1] in new:
+                    x = (x[0], new[x[1]]) + x[2:]
+                return tuple(go(a) for a in x)
+            if isinstance(x, list):
+                return [go(a) for a in x]
+            return x
+
+        return Fn(f.name, [(new.get(p, p), t) for p, t in f.params], f.returns, go(f.body))
+
     def rule(self, f: Fn) -> str:
+        f = self.renamed(f)
         self.slots, self.lets, self.loops = [p for p, _ in f.params], set(), []
         self.params = set(self.slots)
         if f.body[0] == "steps":
@@ -868,10 +931,18 @@ class Teller:
         if k == "num":
             return e[1], PRIM
         if k == "str":
-            inner = e[1][1:-1].replace("{{", "\0").replace("}}", "\1")
-            if "{" in inner or "}" in inner:
-                raise NarrateError("a string with {…} inside")
-            return '"' + inner.replace("\0", "{").replace("\1", "}") + '"', PRIM
+            return e[1], PRIM
+        if k == "fstr":
+            out = []
+            for part in e[1]:
+                if part[0] == "text":
+                    out.append(part[1])
+                    continue
+                told = self.need(part, IF)
+                if '"' in told or "{" in told or "}" in told:
+                    raise NarrateError("a value inside text told with text of its own")
+                out.append("{" + told + "}")
+            return '"' + "".join(out) + '"', PRIM
         if k in ("chr", "bool"):
             return e[1], PRIM
         if k == "none":
@@ -898,7 +969,7 @@ class Teller:
         if k == "field":
             obj, f = e[1], e[2]
             if obj[0] != "var":
-                raise NarrateError("a field of a computed value")
+                return f"({self.need(obj, IF)})'s {words_of(f)}", PRIM
             if self.loops and obj[1] == self.loops[-1]:
                 return f"its {words_of(f)}", PRIM
             owner, _ = self.tell(obj)
@@ -908,8 +979,6 @@ class Teller:
         if k == "new":
             fields = self.records[e[1]]
             w = pascal_words(e[1])
-            if " " in w:
-                raise NarrateError("building a kind whose name has more than one word")
             vals = [f"{words_of(f)} {self.boxed(v, ADD) if j < len(fields) - 1 else self.need(v, ADD)}"
                     for j, ((f, _), v) in enumerate(zip(fields, e[2]))]
             listed = vals[0] if len(vals) == 1 else ", ".join(vals[:-1]) + " and " + vals[-1]
@@ -946,7 +1015,7 @@ class Teller:
             if op == "/":
                 return f"{self.need(a, MUL)} divided by {self.need(b, POST)}", MUL
             if op == "%":
-                return f"the remainder of {self.need(a, POST)} divided by {self.need(b, POST)}", PRIM
+                return f"the remainder of {self.need(a, POST)} divided by {self.need(b, POST)}", OPEN
         if k == "lam":
             raise NarrateError("a lambda outside a list phrase")
         if k == "call":
@@ -961,12 +1030,15 @@ class Teller:
                 told = [self.need(args[0], AGG)] + [self.need(a, POST) for a in args[1:]]
                 return self.call_phrase(fn, told), CMP
             told = [self.boxed(a, ADD) for a in args[:-1]] + [self.need(args[-1], POST)]
-            return self.call_phrase(fn, told), PRIM
+            return self.call_phrase(fn, told), OPEN
+        if f in ("take", "skip") and n == 2:
+            lead = "the first" if f == "take" else "all but the first"
+            return f"{lead} {self.need(args[1], POST)} of {self.need(args[0], POST)}", OPEN
         if f == "get" and n == 3:
             return (f"the value under {self.need(args[1], POST)} in {self.need(args[0], POST)} "
                     f"defaulting to {self.need(args[2], PRIM)}"), PRIM
         if f in SIMPLE and n == 1:
-            return f"the {SIMPLE[f]} of {self.need(args[0], POST)}", PRIM
+            return f"the {SIMPLE[f]} of {self.need(args[0], POST)}", OPEN
         if f in TEXT_POSTFIX and n == 1:
             return f"{self.need(args[0], POST)} {TEXT_POSTFIX[f]}", POST
         if f == "join" and n == 2 and args[0][0] == "call" and args[0][1] == "reverse" \
@@ -1000,7 +1072,7 @@ class Teller:
             if n == 1 and f != "sum" and args[0][0] == "call" and args[0][1] == "map" and len(args[0][2]) == 2:
                 return self.aggregate(word, args[0][2][0], args[0][2][1])
             if n == 1:
-                return f"the {word} of {self.need(args[0], POST)}", PRIM
+                return f"the {word} of {self.need(args[0], POST)}", OPEN
         if f == "count" and n == 2:
             v, body = self.lam(args[1])
             return (f"the number of {plural(v)} in {self.need(args[0], FIN)} "

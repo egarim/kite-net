@@ -22,8 +22,9 @@ For whoever picks this up next (person or model). Branch `feature/kite-tale`, PR
 
 ## Last state (2026-12-11)
 
-974 pairs ok, 8 caught as not the same, 1,045 without a phrase. Next gaps: two-word kinds in `with`, string
-interpolation, `take`/`skip`, inputs named `a`, fields of computed values.
+1,318 pairs ok, 10 caught as not the same, 699 without a phrase. Next gaps: `max_by`, indexing `xs[i]`,
+`max`/`min` of two values, `str?`, `range`. Watch for phrases with an open end ("the first of X"): a text phrase
+after them needs brackets, which is what the `OPEN` level in `narrate.py` is for.
 
 ## Rules
 

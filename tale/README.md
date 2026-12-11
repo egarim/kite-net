@@ -69,24 +69,23 @@ python narrate.py roundtrip samples/01-shop.tale  # tale -> Kite -> tale -> Kite
 python narrate.py corpus --fly                    # every task in ../sources/kite-tasks.jsonl
 ```
 
-All 45 good tales here survive the round trip (`run_samples.py` checks it). Over the 2,027 Kite tasks in
+All 46 good tales here survive the round trip (`run_samples.py` checks it). Over the 2,027 Kite tasks in
 `sources/`:
 
 | | tasks |
 |---|---|
-| told as a tale, same program back, and it flies (0 errors, 0 warnings, tests pass) | **974** (784 train, 43 valid, 147 test) |
-| told, but a different program came back: caught, not used | 8 |
-| no tale phrase yet | 1,045 |
+| told as a tale, same program back, and it flies (0 errors, 0 warnings, tests pass) | **1,318** (1,102 train, 47 valid, 169 test) |
+| told, but a different program came back: caught, not used | 10 |
+| no tale phrase yet | 699 |
 
 The pairs go to `build/tale-pairs.jsonl` (prompt, tale, kite, tests). The round trip earned its place on the first
 run: 28 tasks came back as a *different* program that still compiled. For example, "the sum of … for each item in
 the items rounded to 2 places" rounded each item instead of the sum. Those were narrator mistakes, now fixed. The
 5 left are real ambiguities in English, such as a yes-or-no rule "is rainy" next to a choice called rainy.
 
-What Kite Tale cannot say yet, most common first: building a kind with a two-word name (82), string
-interpolation `"{x}"` (77), `take`/`skip` (146), an input named `a` (75), a field of a computed value (75),
-indexing `xs[i]` (49), `str?` (40), `max_by` (36). That list is the grammar's to-do list. (The "166 functions
-that return nothing" seen earlier were a narrator bug on one-line functions; only 10 are real.)
+What Kite Tale cannot say yet, most common first: `max_by` (55), indexing `xs[i]` (49), test steps other than
+`let`/`expect` (48), `max`/`min` of two values (43+), `str?` (41), test values named `a` (35), lists of lists (35),
+`range` (34). That list is the grammar's to-do list.
 
 ## The plan
 
@@ -100,7 +99,9 @@ Free narration  --(AI, next)-->  .tale  --(tale, no AI)-->  .kite  --(kite)-->  
 2. **Done:** the narrator and the round trip, and step-by-step stories ([demo/steps](demo/steps)).
 3. **Done:** choices by case (`Depending on …:`) and maps ([demo/cases](demo/cases)): 974 checked story/code
    pairs from kite-net's tasks.
-3b. **Next:** two-word kinds, `take`/`skip`, text with values inside (`"{x}"`).
+3b. **Done:** two-word kinds, `take`/`skip`, text with values inside (`"{the name}"`), fields of any value,
+   inputs named `a` (told as `x`): 1,318 pairs.
+3c. **Next:** `max_by`, indexing `xs[i]`, `max`/`min` of two values, `str?`, `range`.
 4. **Then:** train a small model (same gym as Kite.NET) to turn loose narration into a strict tale. It is graded
    by the machine: the tale compiles, the round trip holds, and the hidden tests pass.
 

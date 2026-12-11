@@ -40,6 +40,7 @@ class Tok:
 
 TOKEN_RX = re.compile(r"""
     (?P<str>"(?:[^"\\]|\\.)*")
+  | (?P<bposs>(?<=\))'s\b)
   | (?P<chr>'(?:[^'\\]|\\.)')
   | (?P<num>-?\d+(?:\.\d+)?)
   | (?P<w>[A-Za-z][A-Za-z0-9_-]*)(?P<poss>'s\b)?
@@ -62,6 +63,8 @@ def tokenize(text: str, line: int) -> list[Tok]:
             out.append(Tok("w", m.group("w").lower(), here))
             if m.group("poss"):
                 out.append(Tok("poss", "'s", here))
+        elif m.group("bposs"):                       # (the first of the ranked)'s score
+            out.append(Tok("poss", "'s", here))
         elif m.group("str"):
             out.append(Tok("str", m.group("str"), here))
         elif m.group("chr"):
@@ -450,7 +453,9 @@ def read_step(toks: list[Tok], ln: int) -> Step:
             raise TaleError('A one-line "If" is "If <condition>, <step>." Use brackets if the condition has commas.', ln)
         return Step("if", ln, {"cond": cond}, [read_step(rest + [Tok("p", ".", ln)], ln)])
     if first == "let":
-        for verb, mut in (("start", True), ("be", False)):
+        verbs = [(j, w) for j, w in enumerate(ws) if w == "be" or (w == "start" and ws[j + 1:j + 2] in (["at"], ["as"]))]
+        for verb, mut in sorted((("start", True), ("be", False)),
+                                key=lambda v: min([j for j, w in verbs if w == v[0]] or [99])):
             if verb in ws:
                 k = at_word(verb)
                 name, typ = local_name(body[1:k], ln)
@@ -796,6 +801,39 @@ class Expr:
                 return a
         return a
 
+    def text_with_values(self, t: Tok) -> str:
+        """"Hello, {the name}!": a value inside braces is told in tale too; {{ and }} are braces."""
+        src, out, j = t.text[1:-1], [], 0
+        while j < len(src):
+            if src.startswith(("{{", "}}"), j):
+                out.append(src[j:j + 2])
+                j += 2
+            elif src[j] == "{":
+                end = src.find("}", j)
+                if end < 0:
+                    raise TaleError('A "{" in text needs its "}". Write "{{" for a brace itself.', t.line)
+                inner = src[j + 1:end]
+                if '\\"' in inner or "{" in inner:
+                    raise TaleError("A value inside text cannot hold text or braces of its own.", t.line)
+                save_t, save_i, save_bare = self.t, self.i, self.bare
+                self.t, self.i, self.bare = tokenize(inner, t.line), 0, 0
+                try:
+                    e = self.expr()
+                    if self.i != len(self.t):
+                        raise TaleError(f'I could not read "{inner}" inside the text.', t.line)
+                finally:
+                    self.t, self.i, self.bare = save_t, save_i, save_bare
+                if '"' in e:
+                    raise TaleError("A value inside text cannot hold text of its own.", t.line)
+                out.append("{" + e + "}")
+                j = end + 1
+            elif src[j] == "}":
+                raise TaleError('A "}" in text needs its "{". Write "}}" for a brace itself.', t.line)
+            else:
+                out.append(src[j])
+                j += 1
+        return '"' + "".join(out) + '"'
+
     def plural_type(self) -> str:
         """the longest run of words that names what a list or map holds"""
         for n in (3, 2, 1):
@@ -823,13 +861,15 @@ class Expr:
             e = self.expr()
             self.bare = bare
             self.need(")")
+            if self.take("'s"):
+                return self.field_of(f"({e})")
             return f"({e})"
         if t.kind == "num":
             self.i += 1
             return t.text
         if t.kind == "str":
             self.i += 1
-            return t.text.replace("{", "{{").replace("}", "}}")
+            return self.text_with_values(t)
         if t.kind == "chr":
             self.i += 1
             return t.text
@@ -855,6 +895,15 @@ class Expr:
                 if lam is None:
                     return f"{fn}({arg})"
                 return f"({arg} |> sum({lam}))" if fn == "sum" else f"{fn}({arg} |> map({lam}))"
+        if (self.at("the", "first") and self.peek(2) != "of") or self.at("all", "but", "the", "first"):
+            save, skip = self.i, self.at("all")
+            self.i += 4 if skip else 2
+            try:
+                n = self.post()
+                self.need("of")
+                return f"{'skip' if skip else 'take'}({self.post()}, {n})"
+            except TaleError:
+                self.i = save
         for word, fn in SIMPLE_OF.items():
             if self.take("the", word, "of") or (word == "length" and self.take("the", "number", "of")):
                 return f"{fn}({self.post()})"

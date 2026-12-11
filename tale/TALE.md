@@ -91,6 +91,8 @@ The digit sum of a number (a whole number) is a whole number:
 | `Increase the value under K in M by E.` | `M[K] = get(M, K, 0) + E` (counting) |
 | `Depending on X:` + cases | `return when X` (a rule whose only step is this: `fn … = when X`) |
 
+An input named with a word Kite Tale needs (`a`, `the`, `it`, …) cannot be a slot: call it `x` or a real name.
+
 A value named with `Let` is a single word (`running_total`), known from that step to the end of its block.
 
 ### Choices by case
@@ -145,6 +147,8 @@ means logical *and*. Use brackets when you need both.
 |---|---|
 | `the items`, `items`, `the item` | a slot or loop variable |
 | `its price`, `the item's price` | `item.price` (`its` = the closest `for each` variable, or the only slot) |
+| `(the first of the items)'s price` | `first(items).price` (a field of any value: bracket it) |
+| `"Hello, {the name in upper case}!"` | `"Hello, {upper(name)}!"` (a value inside braces; `{{` and `}}` are braces) |
 | `42`, `2.5`, `"tea"`, `'a'`, `true`, `false`, `nothing` | literals (`2.5` is money) |
 | `red` (a declared choice) | `Color.Red` |
 | `an item with name "tea", price 2.5 and quantity 2` | `Item("tea", 2.5, 2)` (any order) |
@@ -161,6 +165,7 @@ Built-in phrases (`X` is any expression):
 | `X joined with S` / `X split by S` | `join` / `split` | `the distinct of X` | `distinct` |
 | `X sorted by E` / `X sorted by E, largest first` | `sort_by` / `sort_by_desc` | `the absolute of X` | `abs` |
 | `X rounded to N places` | `round(X, N)` | `X as text` | `to_str(X)` |
+| `the first N of X` | `take(X, N)` | `all but the first N of X` | `skip(X, N)` |
 
 ## Examples are the tests
 
