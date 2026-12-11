@@ -190,6 +190,18 @@ class KiteExpr:
             return e
         if s == "[":
             return ("list", self.args("[", "]"))
+        if s in ("map", "list") and self.peek(1) == "<":       # map<str, int>() / list<dec>()
+            j, depth = self.i + 1, 0
+            while j < len(self.t):
+                depth += {"<": 1, ">": -1}.get(self.t[j][1], 0)
+                j += 1
+                if depth == 0:
+                    break
+            typ = s + "<" + ", ".join(x.strip() for x in "".join(t[1] if t[1] != "," else "," for t in self.t[self.i + 2:j - 1]).split(",")) + ">"
+            self.i = j
+            self.need("(")
+            self.need(")")
+            return ("newmap", typ) if s == "map" else ("list", [])
         self.i += 1
         if k == "num":
             return ("num", s)
@@ -241,6 +253,48 @@ def resolve_names(e, prog: Program):
     return go(e)
 
 
+class _Header:
+    def __init__(self, *groups):
+        self.groups = groups
+
+    def group(self, n):
+        return self.groups[n - 1]
+
+
+def fn_header(s: str):
+    """fn name(params) -> type [= body] -> groups like the old regex: name, params, type, '= body', body.
+    Params are read with balanced brackets and the type stops at the first top-level ' = ', so bodies with
+    (), -> or = in them stay whole."""
+    m = re.match(r"fn\s+(\w+)\s*\(", s)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(s) and depth:
+        depth += {"(": 1, ")": -1}.get(s[i], 0)
+        i += 1
+    if depth:
+        return None
+    params, rest = s[m.end():i - 1], s[i:].strip()
+    ret = None
+    if rest.startswith("->"):
+        rest = rest[2:].strip()
+        depth, j = 0, 0
+        while j < len(rest):
+            c = rest[j]
+            if c in "<([":
+                depth += 1
+            elif c in ">)]":
+                depth -= 1
+            elif c == "=" and depth == 0:
+                break
+            j += 1
+        ret, rest = rest[:j].strip(), rest[j:].strip()
+    if rest and not rest.startswith("="):
+        return None
+    body = rest[1:].strip() if rest else None
+    return _Header(m.group(1), params, ret, rest or None, body)
+
+
 def read_kite(text: str) -> Program:
     prog = Program()
     lines = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -267,7 +321,7 @@ def read_kite(text: str) -> Program:
                 n, t = part.split(":", 1)
                 fields.append((n.strip(), t.strip()))
             prog.records.append((m.group(1), fields))
-        elif m := re.match(r"fn\s+(\w+)\s*\((.*)\)\s*(?:->\s*(.+?))?\s*(=\s*(.*))?$", s):
+        elif m := fn_header(s):
             if m.group(1) == "main":
                 continue
             if not m.group(3):
@@ -278,6 +332,9 @@ def read_kite(text: str) -> Program:
                 params.append((n.strip(), t.strip()))
             if not m.group(4):
                 raw_fns.append((m.group(1), params, m.group(3).strip(), None, body_raw))
+                continue
+            if re.match(r"when\b", (m.group(5) or "").strip()):
+                raw_fns.append((m.group(1), params, m.group(3).strip(), ("when", m.group(5).strip()[4:], body), None))
                 continue
             expr = " ".join([m.group(5) or ""] + body).strip()
             raw_fns.append((m.group(1), params, m.group(3).strip(), expr, None))
@@ -299,6 +356,9 @@ def read_kite(text: str) -> Program:
         if expr is None:
             prog.fns.append(Fn(name, params, ret, ("steps", read_block(block, prog))))
             continue
+        if isinstance(expr, tuple):
+            prog.fns.append(Fn(name, params, ret, read_when(expr[1], expr[2], prog)))
+            continue
         if expr.startswith("when ") or " when" in expr.split("=")[0]:
             raise NarrateError("when (pattern matching)")
         prog.fns.append(Fn(name, params, ret, resolve_names(KiteExpr(expr).run(), prog)))
@@ -306,6 +366,35 @@ def read_kite(text: str) -> Program:
         prog.tests.append(([(n, resolve_names(KiteExpr(e).run(), prog)) for n, e in lets],
                            [resolve_names(KiteExpr(c).run(), prog) for c in checks]))
     return prog
+
+
+def read_when(subject: str, arms: list[str], prog: Program):
+    """when X + `pattern -> value` lines -> ("when", X, [(pattern, value)]); else and _ are the same."""
+    out = []
+    for a in arms:
+        if "->" not in a:
+            raise NarrateError("a when arm I cannot read")
+        pat, val = a.split("->", 1)
+        out.append((read_pattern(pat.strip(), prog), kite_expr(val.strip(), prog)))
+    if not out:
+        raise NarrateError("a when without arms")
+    return ("when", kite_expr(subject.strip(), prog), out)
+
+
+def read_pattern(p: str, prog: Program):
+    if p in ("_", "else"):
+        return ("any",)
+    parts = re.split(r"\s+(and|or)\s+", p)
+    if len(parts) > 1:
+        x = read_pattern(parts[0], prog)
+        for sep, q in zip(parts[1::2], parts[2::2]):
+            x = ("pat" + sep, x, read_pattern(q, prog))
+        return x
+    if m := re.match(r"(<=|>=|<|>)\s*(.+)$", p):
+        return ("patcmp", m.group(1), kite_expr(m.group(2), prog))
+    if p.startswith("not ") or p in ("null", "none"):
+        raise NarrateError("a when pattern with not or none")
+    return ("patis", kite_expr(p, prog))
 
 
 def kite_expr(text: str, prog: Program):
@@ -326,6 +415,12 @@ def read_block(raw: list[str], prog: Program) -> list:
                 raise NarrateError("Kite indentation I cannot follow")
             i += 1
             inner: list = []
+            if re.match(r"return\s+when\b", s):        # its arms are lines, not statements
+                while i < len(items) and items[i][0] > indent:
+                    inner.append(items[i][1])
+                    i += 1
+                out.append(("return", read_when(s.split(None, 2)[2], inner, prog)))
+                continue
             if i < len(items) and items[i][0] > indent:
                 inner, i = block(i, items[i][0])
             head = s.split()[0]
@@ -344,9 +439,27 @@ def read_block(raw: list[str], prog: Program) -> list:
     return stmts
 
 
+def same_type(a: str | None, b: str) -> bool:
+    return a is None or a.replace(" ", "") == b.replace(" ", "")
+
+
 def statement(s: str, inner: list, prog: Program):
     if m := re.match(r"let\s+(mut\s+)?(\w+)\s*(?::\s*([^=]+?))?\s*=\s*(.+)$", s):
-        return ("let", bool(m.group(1)), m.group(2), m.group(3), kite_expr(m.group(4), prog))
+        t, raw = m.group(3), m.group(4).strip()
+        if lm := re.fullmatch(r"list\s*<(.+)>\s*\(\s*\)", raw):     # let xs = list<int>() is let xs: list<int> = []
+            if not same_type(t, f"list<{lm.group(1)}>"):
+                raise NarrateError("a let whose type and value differ")
+            t, raw = f"list<{lm.group(1)}>", "[]"
+        e = kite_expr(raw, prog)
+        if e[0] == "newmap":
+            if not same_type(t, e[1]):
+                raise NarrateError("a let whose type and value differ")
+            t = None
+        if t:
+            t = re.sub(r"\s*,\s*", ", ", t.strip())
+        return ("let", bool(m.group(1)), m.group(2), t, e)
+    if m := re.match(r"(\w+)\[(.+)\]\s*=\s*(.+)$", s):
+        return ("store", m.group(1), kite_expr(m.group(2), prog), kite_expr(m.group(3), prog))
     if m := re.match(r"(\w+)\s*(\+=|-=|\*=|/=|=)\s*(.+)$", s):
         e = kite_expr(m.group(3), prog)
         op = m.group(2)
@@ -430,7 +543,7 @@ SMALL_WORDS = {"a", "an", "the", "some", "of", "and", "or", "not", "is", "it", "
 PREPS = {"for", "in", "on", "to", "at", "from", "with", "by", "among", "under", "over", "after", "before", "of",
          "per", "into", "between", "about", "against", "within", "without", "since", "until"}
 SIMPLE = {"len": "length", "first": "first", "last": "last", "words": "words", "chars": "letters",
-          "distinct": "distinct", "abs": "absolute"}
+          "distinct": "distinct", "abs": "absolute", "keys": "keys", "values": "values"}
 TEXT_POSTFIX = {"upper": "in upper case", "lower": "in lower case", "trim": "trimmed"}
 CMP_WORDS = {"==": "is", "!=": "is not", ">": "is more than", "<": "is less than", ">=": "is at least",
              "<=": "is at most"}
@@ -491,6 +604,9 @@ class Teller:
         if t in self.records or t in self.enums:
             w = pascal_words(t)
             return f"{article(w)} {w}"
+        if m := re.fullmatch(r"map<(\w+),\s*(\w+)>", t):
+            held = [self.type_words(f"list<{x}>")[len("a list of "):] for x in m.groups()]
+            return f"a map from {held[0]} to {held[1]}"
         raise NarrateError(f"the type {t}")
 
     # -- the program
@@ -499,6 +615,8 @@ class Teller:
         for name, members in self.prog.enums:
             w = pascal_words(name)
             ms = [tale.snake(pascal_words(m).split()) for m in members]
+            if set(ms) & SMALL_WORDS:
+                raise NarrateError(f"a choice named like a word tale needs for itself ({name})")
             listed = ms[0] if len(ms) == 1 else ", ".join(ms[:-1]) + " or " + ms[-1]
             out.append(f"{article(w).capitalize()} {w} is one of {listed}.")
         for name, fields in self.prog.records:
@@ -511,7 +629,8 @@ class Teller:
         lets: dict[str, tuple] = {}
         for ls, _ in self.prog.tests:
             for n, e in ls:
-                lets.setdefault(n, e)
+                if lets.setdefault(n, e) != e:
+                    raise NarrateError("one test name given two different values")
         if lets:
             self.slots, self.lets = [], set()
             sup = []
@@ -546,7 +665,7 @@ class Teller:
             if p in SMALL_WORDS:
                 raise NarrateError(f'an input named "{p}", a word tale needs for itself')
         if f.name in ("contains", "starts_with", "ends_with", "length", "sum", "number", "largest", "smallest",
-                      "first", "last", "words", "letters", "distinct", "absolute", "remainder"):
+                      "first", "last", "words", "letters", "distinct", "absolute", "remainder", "keys", "values"):
             raise NarrateError(f"a function named like a tale phrase ({f.name})")
         if set(ws) & {"a", "an", "the", "some", "of", "and"} or (f.returns != "bool" and "is" in ws):
             raise NarrateError(f"a function name with a small word in it ({f.name})")
@@ -581,6 +700,8 @@ class Teller:
         self.params = set(self.slots)
         if f.body[0] == "steps":
             return self.header(f) + "\n" + "\n".join(self.steps(f.body[1], 1))
+        if f.body[0] == "when":
+            return self.header(f) + "\n" + "\n".join(self.depending(f.body, "    "))
         return self.header(f) + "\n" + self.need(f.body, IF) + "."
 
     # -- steps
@@ -607,6 +728,8 @@ class Teller:
                 if not t or not t.startswith("list<"):
                     raise NarrateError("an empty list given a name without its type")
                 val, typed = "an empty list of " + self.type_words(t)[len("a list of "):], ""
+            elif e[0] == "newmap":
+                val, typed = self.need(e, IF), ""
             else:
                 val, typed = self.need(e, IF), f" ({self.type_words(t)})" if t else ""
             self.slots.append(n)
@@ -617,9 +740,16 @@ class Teller:
                 verb = {"+": "Increase", "-": "Decrease", "*": "Multiply", "/": "Divide"}[e[1]]
                 return [f"{pad}{verb} {n} by {self.need(e[3], IF)}."]
             return [f"{pad}Set {n} to {self.need(e, IF)}."]
+        if k == "store":
+            _, n, key, e = st
+            if e[0] == "bin" and e[1] == "+" and e[2] == ("call", "get", [("var", n), key, ("num", "0")]):
+                return [f"{pad}Increase the value under {self.need(key, POST)} in {n} by {self.need(e[3], IF)}."]
+            return [f"{pad}Store {self.need(e, IF)} under {self.need(key, POST)} in {n}."]
         if k == "push":
             return [f"{pad}Add {self.need(st[2], IF)} to {st[1]}."]
         if k == "return":
+            if st[1][0] == "when":
+                return self.depending(st[1], pad)
             return [f"{pad}Give {self.need(st[1], IF)}."]
         if k == "fail":
             return [f"{pad}Stop with {self.need(st[1], IF)}."]
@@ -656,6 +786,30 @@ class Teller:
                 out += [f"{pad}Otherwise:"] + self.steps(otherwise, depth + 1)
             return out
         raise NarrateError(f"the step {k}")
+
+    def depending(self, w, pad: str) -> list[str]:
+        """("when", X, arms) -> Depending on X: + one case per line."""
+        _, subject, arms = w
+        if arms[-1][0] != ("any",):
+            raise NarrateError("a when without a last catch-all arm")
+        out = [f"{pad}Depending on {self.need(subject, IF)}:"]
+        for pat, val in arms:
+            text = self.pattern(pat)
+            out.append(f"{pad}    {text[0].upper()}{text[1:]}: {self.need(val, IF)}.")
+        return out
+
+    def pattern(self, p) -> str:
+        if p == ("any",):
+            return "anything else"
+        if p[0] in ("patand", "pator"):
+            return f"{self.pattern(p[1])} {p[0][3:]} {self.pattern(p[2])}"
+        if p[0] == "patcmp":
+            return {">=": "at least", "<=": "at most", ">": "more than", "<": "less than"}[p[1]] + " " + \
+                self.need(p[2], ADD)
+        text = self.need(p[1], ADD)
+        if text.split()[0] in ("anything", "at", "more", "less", "and", "or"):
+            raise NarrateError("a when pattern that reads like a case word")
+        return text
 
     def call_phrase(self, f: Fn, args: list[str]) -> str:
         ws = f.name.split("_")
@@ -722,6 +876,8 @@ class Teller:
             return e[1], PRIM
         if k == "none":
             return "nothing", PRIM
+        if k == "newmap":
+            return "an empty " + self.type_words(e[1])[2:], PRIM
         if k == "list":
             if not e[1]:
                 return "an empty list", PRIM
@@ -806,6 +962,9 @@ class Teller:
                 return self.call_phrase(fn, told), CMP
             told = [self.boxed(a, ADD) for a in args[:-1]] + [self.need(args[-1], POST)]
             return self.call_phrase(fn, told), PRIM
+        if f == "get" and n == 3:
+            return (f"the value under {self.need(args[1], POST)} in {self.need(args[0], POST)} "
+                    f"defaulting to {self.need(args[2], PRIM)}"), PRIM
         if f in SIMPLE and n == 1:
             return f"the {SIMPLE[f]} of {self.need(args[0], POST)}", PRIM
         if f in TEXT_POSTFIX and n == 1:

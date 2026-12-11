@@ -1,0 +1,31 @@
+Grades and modes.
+
+A case is one of lower, upper or reversed.
+
+The letter for a score (a number) is text:
+    Depending on the score:
+        At least 90: "A".
+        At least 80: "B".
+        At least 70: "C".
+        Anything else: "F".
+
+The shout of a word (text) by a mode (a case) is text:
+    Depending on the mode:
+        Lower: the word in lower case.
+        Upper: the word in upper case.
+        Anything else: the word spelled backwards.
+
+The size of a count (a whole number) is text:
+    Depending on the count:
+        0: "none".
+        More than 0 and less than 10: "few".
+        Anything else: "many".
+
+For example, the letter for 95 is "A".
+For example, the letter for 85 is "B".
+For example, the letter for 12 is "F".
+For example, the shout of "Hi" by upper is "HI".
+For example, the shout of "abc" by reversed is "cba".
+For example, the size of 0 is "none".
+For example, the size of 3 is "few".
+For example, the size of 40 is "many".

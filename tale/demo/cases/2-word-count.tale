@@ -1,0 +1,12 @@
+Word counts.
+
+The counts of some words (a list of texts) is a map from texts to whole numbers:
+    Let counts be an empty map from texts to whole numbers.
+    For each w in the words:
+        Increase the value under w in counts by 1.
+    Give counts.
+
+Suppose c is the counts of a list of "a", "b" and "a".
+For example, the value under "a" in c defaulting to 0 is 2.
+For example, the value under "z" in c defaulting to 0 is 0.
+For example, the length of the keys of c is 2.

@@ -87,8 +87,35 @@ The digit sum of a number (a whole number) is a whole number:
 | `Give E.` | `return E` |
 | `Stop with "message".` | `fail "message"` |
 | `Do nothing.` | `pass` |
+| `Store E under K in M.` | `M[K] = E` |
+| `Increase the value under K in M by E.` | `M[K] = get(M, K, 0) + E` (counting) |
+| `Depending on X:` + cases | `return when X` (a rule whose only step is this: `fn … = when X`) |
 
 A value named with `Let` is a single word (`running_total`), known from that step to the end of its block.
+
+### Choices by case
+
+```
+The letter for a score (a number) is text:
+    Depending on the score:
+        At least 90: "A".
+        At least 80: "B".
+        Anything else: "F".
+```
+
+A case is `<what it matches>: <value>.` What it matches: a value (`0`, `"red"`, a choice like `lower`),
+`at least` / `at most` / `more than` / `less than` a value, several joined with `and` / `or`
+(`More than 0 and less than 10`), or `Anything else`, which must be the last case.
+
+### Maps
+
+A map from keys to values: the type `a map from texts to whole numbers` is `map<str, int>`.
+
+| Tale | Kite |
+|---|---|
+| `an empty map from texts to whole numbers` | `map<str, int>()` |
+| `the value under K in M defaulting to D` | `get(M, K, D)` |
+| `the keys of M` / `the values of M` | `keys(M)` / `values(M)` |
 
 ## Expressions, loosest first
 

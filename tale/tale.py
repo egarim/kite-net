@@ -192,13 +192,10 @@ def parse_type(tale: Tale, toks: list[Tok], line: int) -> str:
     simple = {"text": "str", "money": "dec", "number": "dec", "whole number": "int", "yes or no": "bool",
               "letter": "char", "texts": "str", "numbers": "dec", "whole numbers": "int", "letters": "char"}
     if ws[:2] == ["list", "of"]:
-        inner = " ".join(ws[2:])
-        if inner in simple:
-            return f"list<{simple[inner]}>"
-        k = kind_for(tale, inner)
-        if k:
-            return f"list<{k.name}>"
-        raise TaleError(f'I don\'t know the kind "{inner}".{suggest(inner, tale.kinds)}', line)
+        return f"list<{plural_type(tale, ws[2:], line)}>"
+    if ws[:2] == ["map", "from"] and "to" in ws:
+        k = ws.index("to")
+        return f"map<{plural_type(tale, ws[2:k], line)}, {plural_type(tale, ws[k + 1:], line)}>"
     if s in simple:
         return simple[s]
     k = kind_for(tale, s)
@@ -206,6 +203,20 @@ def parse_type(tale: Tale, toks: list[Tok], line: int) -> str:
         return k.name
     raise TaleError(f'I don\'t know the type "{s}". Try text, money, a whole number, yes or no, a letter, '
                     f'a list of …, or a kind you described.{suggest(s, list(simple) + list(tale.kinds))}', line)
+
+
+PLURAL_TYPES = {"texts": "str", "numbers": "dec", "whole numbers": "int", "letters": "char", "money": "dec"}
+
+
+def plural_type(tale: Tale, ws: list[str], line: int) -> str:
+    """'whole numbers' -> int, 'items' -> Item (what a list or a map holds)"""
+    inner = " ".join(ws)
+    if inner in PLURAL_TYPES:
+        return PLURAL_TYPES[inner]
+    k = kind_for(tale, inner)
+    if k:
+        return k.name
+    raise TaleError(f'I don\'t know the kind "{inner}".{suggest(inner, tale.kinds)}', line)
 
 
 def split_top(toks: list[Tok], seps: set[str]) -> list[list[Tok]]:
@@ -334,8 +345,9 @@ def paragraph_sentences(ptext: str, pline: int) -> list:
 
 
 STEP_HELP = ('Steps start with: Let … be / start at …, Set … to …, Increase / Decrease … by …, '
-             'Multiply / Divide … by …, Add … to …, If …:, Otherwise if …:, Otherwise:, While …:, '
-             'For each … in …:, For each … from … to / below …:, Give …, Stop with …, Do nothing.')
+             'Multiply / Divide … by …, Add … to …, Store … under … in …, If …:, Otherwise if …:, Otherwise:, While …:, '
+             'For each … in …:, For each … from … to / below …:, Give …, Stop with …, Do nothing, '
+             'Depending on …: (with cases under it).')
 
 
 def read_steps(lines: list[str], first: int) -> list[Step]:
@@ -401,6 +413,8 @@ def read_step(toks: list[Tok], ln: int) -> Step:
         return idx[-1] if last else idx[0]
 
     if end == ":":
+        if ws[:2] == ["depending", "on"]:
+            return Step("depending", ln, {"subject": body[2:]})
         if first == "if":
             return Step("if", ln, {"cond": body[1:]})
         if first == "otherwise":
@@ -426,6 +440,9 @@ def read_step(toks: list[Tok], ln: int) -> Step:
         raise TaleError(f'I don\'t know the step "{" ".join(ws)}:". {STEP_HELP}', ln)
     if end != ".":
         raise TaleError("A step ends with '.' or ':'.", ln)
+    colon = next((k for k, t in enumerate(body) if t.text == ":" and t.kind == "p"), -1)
+    if colon > 0:                                            # At least 90: "A".  (a case under "Depending on")
+        return Step("case", ln, {"pattern": body[:colon], "value": body[colon + 1:]})
     if first == "if":                                        # If C, give false.
         cond = split_top(body[1:], {","})[0]
         rest = body[1 + len(cond) + 1:]
@@ -447,6 +464,12 @@ def read_step(toks: list[Tok], ln: int) -> Step:
     if first == "set":
         k = at_word("to")
         return Step("set", ln, {"name": local_name(body[1:k], ln)[0], "op": "=", "value": body[k + 1:]})
+    if first == "increase" and ws[1:4] == ["the", "value", "under"]:   # Increase the value under w in counts by 1.
+        b = at_word("by", last=True)
+        k = max((j for j, t in enumerate(body[:b]) if t.text == "in" and t.kind == "w"), default=-1)
+        if k < 0:
+            raise TaleError('Write "Increase the value under <key> in <map> by <amount>."', ln)
+        return Step("bump", ln, {"key": body[4:k], "name": local_name(body[k + 1:b], ln)[0], "value": body[b + 1:]})
     if first in ("increase", "decrease", "multiply", "divide"):
         k = at_word("by")
         op = {"increase": "+=", "decrease": "-=", "multiply": "*=", "divide": "/="}[first]
@@ -454,6 +477,12 @@ def read_step(toks: list[Tok], ln: int) -> Step:
     if first == "add":
         k = at_word("to", last=True)
         return Step("add", ln, {"value": body[1:k], "name": local_name(body[k + 1:], ln)[0]})
+    if first == "store":                                     # Store E under K in M.
+        k = at_word("in", last=True)
+        u = max((j for j, t in enumerate(body[:k]) if t.text == "under" and t.kind == "w"), default=-1)
+        if u < 0:
+            raise TaleError('Write "Store <value> under <key> in <map>."', ln)
+        return Step("store", ln, {"value": body[1:u], "key": body[u + 1:k], "name": local_name(body[k + 1:], ln)[0]})
     if first == "give":
         return Step("give", ln, {"value": body[1:]})
     if ws[:2] == ["stop", "with"]:
@@ -510,7 +539,7 @@ def read_rule(tale: Tale, s: list[Tok]):
 
 AGGREGATES = {"sum": "sum", "largest": "max_of", "smallest": "min_of"}
 SIMPLE_OF = {"length": "len", "first": "first", "last": "last", "words": "words", "letters": "chars",
-             "distinct": "distinct", "absolute": "abs"}
+             "distinct": "distinct", "absolute": "abs", "keys": "keys", "values": "values"}
 
 
 class Expr:
@@ -767,6 +796,20 @@ class Expr:
                 return a
         return a
 
+    def plural_type(self) -> str:
+        """the longest run of words that names what a list or map holds"""
+        for n in (3, 2, 1):
+            ws = [t.text for t in self.t[self.i:self.i + n]]
+            if len(ws) < n or any(t.kind != "w" for t in self.t[self.i:self.i + n]):
+                continue
+            try:
+                t = plural_type(self.tale, ws, self.here())
+            except TaleError:
+                continue
+            self.i += n
+            return t
+        raise TaleError('Say what it holds, like "texts", "whole numbers" or "items".', self.here())
+
     def prim_post_free(self) -> str:
         return self.prim()
 
@@ -828,6 +871,16 @@ class Expr:
             finally:
                 self.bare -= 1
             return "[" + ", ".join(items) + "]"
+        if self.take("the", "value", "under"):          # the value under w in counts defaulting to 0
+            key = self.post()
+            self.need("in")
+            m = self.post()
+            self.need("defaulting", "to")
+            return f"get({m}, {key}, {self.prim()})"
+        if self.take("an", "empty", "map", "from"):
+            k = self.plural_type()
+            self.need("to")
+            return f"map<{k}, {self.plural_type()}>()"
         if self.take("an", "empty", "list") or (t.text == "no" and self.peek(1) and self.peek(2) in (None, ")", ",", "is", "and", "or")):
             if t.text == "no":
                 self.i += 2
@@ -986,6 +1039,57 @@ class Expr:
 
 # ---------------------------------------------------------------- to Kite
 
+PATTERN_WORDS = {("at", "least"): ">=", ("at", "most"): "<=", ("more", "than"): ">", ("less", "than"): "<"}
+CASE_HELP = ('A case is "<what it matches>: <value>.", like "At least 90: "A".", "Lower: the text in lower case." '
+             'or "Anything else: 0.".')
+
+
+def emit_when(tale: Tale, step: Step, depth: int, names: list[str], emit, lead: str):
+    """Depending on X: + cases -> Kite `when X` with `pattern -> value` arms."""
+    pad = "    " * depth
+    if not step.inner or any(c.kind != "case" for c in step.inner):
+        raise TaleError(f'Under "Depending on …:" every line is a case. {CASE_HELP}', step.line)
+    if not step.parts["subject"]:
+        raise TaleError('Say what it depends on: "Depending on the score:".', step.line)
+    subject = Expr(tale, list(step.parts["subject"]), [], names, step.line).run()
+    emit(f"{lead}when {subject}", step.line)
+    for c in step.inner:
+        emit(f"{pad}    {case_pattern(tale, c, names)} -> "
+             f"{Expr(tale, list(c.parts['value']), [], names, c.line).run()}", c.line)
+    if step.inner and case_pattern(tale, step.inner[-1], names) != "_":
+        raise TaleError('The last case of "Depending on" is "Anything else: …", so every value gives something.',
+                        step.inner[-1].line)
+
+
+def case_pattern(tale: Tale, c: Step, names: list[str]) -> str:
+    toks = c.parts["pattern"]
+    parts, cur, seps = [], [], []
+    for t in toks:
+        if t.kind == "w" and t.text in ("and", "or") and cur:
+            parts.append(cur)
+            seps.append(t.text)
+            cur = []
+        else:
+            cur.append(t)
+    parts.append(cur)
+    out = []
+    for part in parts:
+        ws = words(part)
+        if ws == ["anything", "else"]:
+            out.append("_")
+            continue
+        op = PATTERN_WORDS.get(tuple(ws[:2]))
+        rest = part[2:] if op else part
+        if not rest:
+            raise TaleError(CASE_HELP, c.line)
+        v = Expr(tale, list(rest), [], names, c.line).run()
+        out.append(f"{op} {v}" if op else v)
+    text = out[0]
+    for sep, o in zip(seps, out[1:]):
+        text += f" {sep} {o}"
+    return text
+
+
 def emit_steps(tale: Tale, steps: list[Step], depth: int, names: list[str], emit):
     """Steps -> Kite statements. A value named in a block is known until that block ends."""
     pad = "    " * depth
@@ -1023,6 +1127,15 @@ def emit_steps(tale: Tale, steps: list[Step], depth: int, names: list[str], emit
             if p["name"] not in names:
                 raise TaleError(f'"{p["name"]}" was never named with "Let".{suggest(p["name"], names)}', s.line)
             emit(f"{pad}push({p['name']}, {ex(p['value'], s.line)})", s.line)
+        elif s.kind == "bump":
+            if p["name"] not in names:
+                raise TaleError(f'"{p["name"]}" was never named with "Let".{suggest(p["name"], names)}', s.line)
+            key = ex(p["key"], s.line)
+            emit(f"{pad}{p['name']}[{key}] = get({p['name']}, {key}, 0) + {ex(p['value'], s.line)}", s.line)
+        elif s.kind == "store":
+            if p["name"] not in names:
+                raise TaleError(f'"{p["name"]}" was never named with "Let".{suggest(p["name"], names)}', s.line)
+            emit(f"{pad}{p['name']}[{ex(p['key'], s.line)}] = {ex(p['value'], s.line)}", s.line)
         elif s.kind in ("if", "elif", "while"):
             emit(f"{pad}{s.kind} {ex(p['cond'], s.line)}", s.line)
             emit_steps(tale, s.inner, depth + 1, names, emit)
@@ -1042,6 +1155,10 @@ def emit_steps(tale: Tale, steps: list[Step], depth: int, names: list[str], emit
             emit(f"{pad}fail {ex(p['value'], s.line)}", s.line)
         elif s.kind == "nothing":
             emit(f"{pad}pass", s.line)
+        elif s.kind == "depending":
+            emit_when(tale, s, depth, names, emit, f"{pad}return ")
+        elif s.kind == "case":
+            raise TaleError('A case ("…: value.") belongs under "Depending on …:".', s.line)
         prev = s
 
 
@@ -1064,6 +1181,9 @@ def to_kite(tale: Tale) -> tuple[str, dict[int, int]]:
         names = [n for n, _ in r.slots]
         head = f"fn {r.name}({', '.join(f'{n}: {t}' for n, t in r.slots)}) -> {r.returns}"
         emit("", r.line)
+        if r.steps is not None and len(r.steps) == 1 and r.steps[0].kind == "depending":
+            emit_when(tale, r.steps[0], 0, names, emit, head + " = ")
+            continue
         if r.steps is not None:
             emit(head, r.line)
             emit_steps(tale, r.steps, 1, names, emit)
