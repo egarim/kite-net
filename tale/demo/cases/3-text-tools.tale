@@ -1,0 +1,20 @@
+Text tools.
+
+A text info has the original (text), the cleaned (text) and the size (a whole number).
+
+The shout of a word (text) is text:
+"{the word trimmed in upper case}!".
+
+The initial of a name (text) is text:
+the first 1 of the letters of the name joined with "".
+
+The tail of a name (text) is text:
+all but the first 1 of the letters of the name joined with "".
+
+The info of a word (text) is a text info:
+a text info with original the word, cleaned the word trimmed and size the length of the word trimmed.
+
+For example, the shout of " hey " is "HEY!".
+For example, the initial of "kite" is "k".
+For example, the tail of "kite" is "ite".
+For example, (the info of " ab ")'s size is 2.
